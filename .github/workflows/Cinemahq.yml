@@ -1,0 +1,74 @@
+name: Auto-Patch CinemaHQ
+
+on:
+  schedule:
+    - cron: "0 */6 * * *" # Checks every 6 hours
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for Cinema-HQ or Patches updates
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APP_JSON=$(curl -sL -H "Authorization: token $GH_TOKEN" \
+            "https://api.github.com/repos/Inside4ndroid/Cinema-HQ/releases/latest")
+          APP_TAG=$(jq -r '.tag_name' <<<"$APP_JSON")
+          APP_VER="${APP_TAG#v}"
+          APP_URL=$(jq -r '.assets[] | select(.name == "release.apk") | .browser_download_url' <<<"$APP_JSON")
+
+          PATCH_JSON=$(curl -sL -H "Authorization: token $GH_TOKEN" \
+            "https://api.github.com/repos/AbShaheen184/CinemaHQ-Morphe_Patches/releases/latest")
+          PATCH_TAG=$(jq -r '.tag_name' <<<"$PATCH_JSON")
+
+          RELEASE_TAG="v${APP_VER}-${PATCH_TAG#v}"
+          LATEST_OWN=$(curl -sL -H "Authorization: token $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/latest" | jq -r '.tag_name // empty')
+
+          echo "app_ver=$APP_VER" >> "$GITHUB_OUTPUT"
+          echo "app_url=$APP_URL" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+          if [ "$RELEASE_TAG" = "$LATEST_OWN" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "Already up to date ($RELEASE_TAG)."
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Java 21
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Download Cinema-HQ APK & Patch
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p temp
+          APP_VER="${{ steps.check.outputs.app_ver }}"
+          curl -sL -o "temp/com.app.mlounge-${APP_VER}-all.apk" "${{ steps.check.outputs.app_url }}"
+          sed -i "s/^version = .*/version = \"${APP_VER}\"/" config.toml
+          chmod +x build.sh
+          ./build.sh config.toml
+
+      - name: Publish GitHub Release
+        if: steps.check.outputs.should_build == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.check.outputs.release_tag }}
+          name: "CinemaHQ ${{ steps.check.outputs.release_tag }}"
+          files: build/*.apk
+          generate_release_notes: false

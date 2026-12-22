@@ -20,14 +20,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 1. Fetch latest CinemaHQ APK release
-          APP_JSON=$(curl -sL https://api.github.com/repos/Inside4ndroid/Cinema-HQ/releases/latest)
-          APP_TAG=$(echo "$APP_JSON" | jq -r '.tag_name')
+          set -euo pipefail
+
+          # 1. Fetch latest CinemaHQ APK release (authenticated to avoid rate limits)
+          APP_JSON=$(gh api "repos/Inside4ndroid/Cinema-HQ/releases/latest")
+          APP_TAG=$(echo "$APP_JSON" | jq -r '.tag_name // empty')
           APP_VER="${APP_TAG#v}"
-          APK_URL=$(echo "$APP_JSON" | jq -r '.assets[] | select(.name == "release.apk") | .browser_download_url')
+          APK_URL=$(echo "$APP_JSON" | jq -r '.assets[]? | select(.name == "release.apk") | .browser_download_url' | head -n 1)
+
+          # Fallback to the first .apk asset if release.apk isn't found
+          if [[ -z "$APK_URL" ]]; then
+            APK_URL=$(echo "$APP_JSON" | jq -r '.assets[]? | select(.name | endswith(".apk")) | .browser_download_url' | head -n 1)
+          fi
+
+          if [[ -z "$APP_TAG" || -z "$APK_URL" ]]; then
+            echo "Error: Failed to resolve CinemaHQ release tag or APK URL."
+            echo "$APP_JSON"
+            exit 1
+          fi
 
           # 2. Fetch latest Morphe Patches release
-          PATCH_TAG=$(curl -sL https://api.github.com/repos/AbShaheen184/CinemaHQ-Morphe_Patches/releases/latest | jq -r '.tag_name')
+          PATCH_TAG=$(gh api "repos/AbShaheen184/CinemaHQ-Morphe_Patches/releases/latest" --jq '.tag_name // empty')
+          if [[ -z "$PATCH_TAG" ]]; then
+            echo "Error: Failed to resolve Morphe Patches release tag."
+            exit 1
+          fi
 
           UPSTREAM_ID="v${APP_VER}-${PATCH_TAG#v}"
 
@@ -69,7 +86,7 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         run: |
           mkdir -p temp
-          curl -sL "${{ steps.check.outputs.apk_url }}" -o "temp/com.app.mlounge-${{ steps.check.outputs.app_ver }}-all.apk"
+          curl -fL "${{ steps.check.outputs.apk_url }}" -o "temp/com.app.mlounge-${{ steps.check.outputs.app_ver }}-all.apk"
           sed -i 's/^version = .*/version = "${{ steps.check.outputs.app_ver }}"/' config.toml
 
       - name: Build patched APK
